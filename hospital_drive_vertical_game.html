@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>HOSPITAL DRIVE</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #111;
+      font-family: "Hiragino Sans", "Yu Gothic", sans-serif;
+      color: #fff;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #gameWrap {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(#09111d, #182b3f);
+    }
+    canvas {
+      background: #1a1a1a;
+      border: 3px solid #d9ecff;
+      border-radius: 18px;
+      box-shadow: 0 0 24px rgba(0,0,0,0.4);
+      max-width: 100vw;
+      max-height: 100vh;
+    }
+  </style>
+</head>
+<body>
+<div id="gameWrap">
+  <canvas id="game" width="400" height="700"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const W = canvas.width;
+const H = canvas.height;
+
+let gameState = 'opening'; // opening, trivia, playing, clear, gameover, ending
+let stateTimer = 0;
+let frame = 0;
+let roadOffset = 0;
+let clearFlash = 0;
+let endingTimer = 0;
+
+const keys = {};
+const touch = { active:false, x:0, y:0 };
+
+const player = {
+  x: W / 2,
+  y: H - 110,
+  w: 38,
+  h: 70,
+  speed: 5,
+  hp: 3,
+  maxHp: 5,
+  beamLevel: 1,
+  beamCooldown: 0,
+  invincible: 0
+};
+
+let distance = 0;
+const goalDistance = 3600;
+
+let bullets = [];
+let enemies = [];
+let missiles = [];
+let items = [];
+let particles = [];
+let stars = [];
+
+for (let i = 0; i < 40; i++) {
+  stars.push({ x: Math.random()*W, y: Math.random()*H, r: Math.random()*2 + 1, s: Math.random()*1.5 + 0.5 });
+}
+
+function resetGame() {
+  player.x = W / 2;
+  player.y = H - 110;
+  player.hp = 3;
+  player.beamLevel = 1;
+  player.beamCooldown = 0;
+  player.invincible = 0;
+  bullets = [];
+  enemies = [];
+  missiles = [];
+  items = [];
+  particles = [];
+  distance = 0;
+  roadOffset = 0;
+  clearFlash = 0;
+  endingTimer = 0;
+  frame = 0;
+}
+
+function startPlaying() {
+  resetGame();
+  gameState = 'playing';
+  stateTimer = 0;
+}
+
+window.addEventListener('keydown', (e) => {
+  keys[e.key] = true;
+  if ((gameState === 'opening' || gameState === 'trivia') && (e.key === ' ' || e.key === 'Enter')) {
+    nextScene();
+  }
+  if ((gameState === 'gameover' || gameState === 'ending') && (e.key === 'Enter' || e.key === ' ')) {
+    gameState = 'opening';
+    stateTimer = 0;
+  }
+});
+window.addEventListener('keyup', (e) => keys[e.key] = false);
+
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  touch.active = true;
+  touch.x = (e.touches[0].clientX - rect.left) * (W / rect.width);
+  touch.y = (e.touches[0].clientY - rect.top) * (H / rect.height);
+  if (gameState === 'opening' || gameState === 'trivia') nextScene();
+  if (gameState === 'gameover' || gameState === 'ending') {
+    gameState = 'opening';
+    stateTimer = 0;
+  }
+});
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  touch.x = (e.touches[0].clientX - rect.left) * (W / rect.width);
+  touch.y = (e.touches[0].clientY - rect.top) * (H / rect.height);
+});
+canvas.addEventListener('touchend', () => touch.active = false);
+
+function nextScene() {
+  if (gameState === 'opening') {
+    gameState = 'trivia';
+    stateTimer = 0;
+  } else if (gameState === 'trivia') {
+    startPlaying();
+  }
+}
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function rectsHit(a, b) {
+  return a.x - a.w/2 < b.x + b.w/2 &&
+         a.x + a.w/2 > b.x - b.w/2 &&
+         a.y - a.h/2 < b.y + b.h/2 &&
+         a.y + a.h/2 > b.y - b.h/2;
+}
+
+function spawnEnemy() {
+  const lane = 50 + Math.random() * (W - 100);
+  enemies.push({ x: lane, y: -40, w: 34, h: 48, speed: 2.2 + Math.random()*1.4, hp: 1, type:'car' });
+}
+
+function spawnMissile() {
+  const startX = 30 + Math.random() * (W - 60);
+  missiles.push({ x: startX, y: -40, w: 20, h: 44, speed: 4 + Math.random()*1.8, sway: Math.random()*2-1, t: 0 });
+}
+
+function spawnItem() {
+  const r = Math.random();
+  const x = 40 + Math.random() * (W - 80);
+  if (r < 0.55) {
+    items.push({ x, y: -30, w: 24, h: 24, speed: 2.2, type: 'medicine' });
+  } else {
+    items.push({ x, y: -30, w: 24, h: 30, speed: 2.2, type: 'drink' });
+  }
+}
+
+function shootBeam() {
+  if (player.beamCooldown > 0) return;
+  player.beamCooldown = 10;
+  if (player.beamLevel === 1) {
+    bullets.push({ x: player.x, y: player.y - 34, w: 8, h: 24, speed: 9 });
+  } else {
+    bullets.push({ x: player.x - 12, y: player.y - 34, w: 8, h: 24, speed: 9 });
+    bullets.push({ x: player.x + 12, y: player.y - 34, w: 8, h: 24, speed: 9 });
+  }
+}
+
+function addExplosion(x, y, color, n=10) {
+  for (let i = 0; i < n; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const sp = Math.random() * 3 + 1;
+    particles.push({
+      x, y,
+      vx: Math.cos(ang) * sp,
+      vy: Math.sin(ang) * sp,
+      life: 25 + Math.random()*20,
+      color,
+      size: Math.random()*4 + 2
+    });
+  }
+}
+
+function damagePlayer() {
+  if (player.invincible > 0) return;
+  player.hp -= 1;
+  player.invincible = 60;
+  addExplosion(player.x, player.y, '#ff6b6b', 18);
+  if (player.hp <= 0) {
+    gameState = 'gameover';
+    stateTimer = 0;
+  }
+}
+
+function updatePlaying() {
+  frame++;
+  stateTimer++;
+  distance += 1.2;
+  roadOffset += 7;
+
+  let dx = 0, dy = 0;
+  if (keys['ArrowLeft'] || keys['a']) dx -= 1;
+  if (keys['ArrowRight'] || keys['d']) dx += 1;
+  if (keys['ArrowUp'] || keys['w']) dy -= 1;
+  if (keys['ArrowDown'] || keys['s']) dy += 1;
+
+  if (touch.active) {
+    player.x += (touch.x - player.x) * 0.18;
+    player.y += (touch.y - player.y) * 0.18;
+  } else {
+    player.x += dx * player.speed;
+    player.y += dy * player.speed;
+  }
+
+  player.x = clamp(player.x, 38, W - 38);
+  player.y = clamp(player.y, 90, H - 60);
+
+  if (player.beamCooldown > 0) player.beamCooldown--;
+  if (player.invincible > 0) player.invincible--;
+
+  shootBeam();
+
+  if (frame % 35 === 0) spawnEnemy();
+  if (frame % 90 === 40) spawnMissile();
+  if (frame % 240 === 120) spawnItem();
+
+  bullets.forEach(b => b.y -= b.speed);
+  bullets = bullets.filter(b => b.y > -40);
+
+  enemies.forEach(e => e.y += e.speed);
+  enemies = enemies.filter(e => e.y < H + 60 && e.hp > 0);
+
+  missiles.forEach(m => {
+    m.t += 0.08;
+    m.x += Math.sin(m.t) * m.sway * 2;
+    m.y += m.speed;
+  });
+  missiles = missiles.filter(m => m.y < H + 60);
+
+  items.forEach(it => it.y += it.speed);
+  items = items.filter(it => it.y < H + 40);
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    for (let j = enemies.length - 1; j >= 0; j--) {
+      const e = enemies[j];
+      if (rectsHit({x:b.x,y:b.y,w:b.w,h:b.h},{x:e.x,y:e.y,w:e.w,h:e.h})) {
+        e.hp -= 1;
+        addExplosion(e.x, e.y, '#ffd166', 8);
+        bullets.splice(i,1);
+        if (e.hp <= 0) {
+          addExplosion(e.x, e.y, '#ffffff', 10);
+          enemies.splice(j,1);
+        }
+        break;
+      }
+    }
+  }
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    for (let j = missiles.length - 1; j >= 0; j--) {
+      const m = missiles[j];
+      if (rectsHit({x:b.x,y:b.y,w:b.w,h:b.h},{x:m.x,y:m.y,w:m.w,h:m.h})) {
+        addExplosion(m.x, m.y, '#ffb703', 12);
+        bullets.splice(i,1);
+        missiles.splice(j,1);
+        break;
+      }
+    }
+  }
+
+  enemies.forEach(e => {
+    if (rectsHit(player, e)) {
+      damagePlayer();
+      e.y = H + 100;
+    }
+  });
+
+  missiles.forEach(m => {
+    if (rectsHit(player, m)) {
+      damagePlayer();
+      m.y = H + 100;
+    }
+  });
+
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (rectsHit(player, it)) {
+      if (it.type === 'medicine') {
+        player.beamLevel = 2;
+        addExplosion(it.x, it.y, '#7ee787', 14);
+      } else if (it.type === 'drink') {
+        player.hp = Math.min(player.maxHp, player.hp + 1);
+        addExplosion(it.x, it.y, '#8ecae6', 14);
+      }
+      items.splice(i,1);
+    }
+  }
+
+  particles.forEach(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= 1;
+  });
+  particles = particles.filter(p => p.life > 0);
+
+  if (distance >= goalDistance) {
+    gameState = 'clear';
+    stateTimer = 0;
+    clearFlash = 0;
+    addExplosion(player.x, player.y - 100, '#9dffb0', 40);
+  }
+}
+
+function drawBackground() {
+  ctx.fillStyle = '#0d1624';
+  ctx.fillRect(0, 0, W, H);
+
+  stars.forEach(s => {
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+    ctx.fill();
+    s.y += s.s;
+    if (s.y > H) { s.y = -5; s.x = Math.random()*W; }
+  });
+
+  ctx.fillStyle = '#345b2e';
+  ctx.fillRect(0, 0, 50, H);
+  ctx.fillRect(W - 50, 0, 50, H);
+
+  ctx.fillStyle = '#666';
+  ctx.fillRect(50, 0, W - 100, H);
+
+  ctx.strokeStyle = '#fff7b2';
+  ctx.lineWidth = 6;
+  for (let y = -40; y < H + 60; y += 60) {
+    ctx.beginPath();
+    ctx.moveTo(W/2, y + (roadOffset % 60));
+    ctx.lineTo(W/2, y + 30 + (roadOffset % 60));
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#cfd8e3';
+  for (let y = -30; y < H + 30; y += 80) {
+    ctx.fillRect(60, y + (roadOffset * 0.7 % 80), 18, 36);
+    ctx.fillRect(W-78, y + 30 + (roadOffset * 0.7 % 80), 18, 36);
+  }
+}
+
+function drawHospitalGoal(progress) {
+  const hospitalY = -120 + progress * 180;
+  ctx.save();
+  ctx.translate(W/2, hospitalY);
+  ctx.fillStyle = '#eef6ff';
+  ctx.fillRect(-60, -40, 120, 80);
+  ctx.fillStyle = '#b9d6f2';
+  ctx.fillRect(-75, 10, 150, 20);
+  ctx.fillStyle = '#d90429';
+  ctx.fillRect(-8, -28, 16, 40);
+  ctx.fillRect(-24, -12, 48, 16);
+  ctx.fillStyle = '#2b2d42';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('HOSPITAL', 0, 55);
+  ctx.restore();
+}
+
+function drawPlayer() {
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  if (player.invincible > 0 && Math.floor(player.invincible / 4) % 2 === 0) {
+    ctx.globalAlpha = 0.45;
+  }
+
+  ctx.fillStyle = '#4cc9f0';
+  ctx.fillRect(-16, -28, 32, 56);
+  ctx.fillStyle = '#90e0ef';
+  ctx.fillRect(-12, -18, 24, 20);
+  ctx.fillStyle = '#222';
+  ctx.fillRect(-14, -24, 10, 10);
+  ctx.fillRect(4, -24, 10, 10);
+  ctx.fillRect(-14, 14, 10, 10);
+  ctx.fillRect(4, 14, 10, 10);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-7, -34, 14, 10);
+  ctx.fillStyle = '#ff595e';
+  ctx.fillRect(-8, 26, 6, 8);
+  ctx.fillRect(2, 26, 6, 8);
+
+  ctx.restore();
+}
+
+function drawEnemy(e) {
+  ctx.save();
+  ctx.translate(e.x, e.y);
+  ctx.fillStyle = '#ff7b00';
+  ctx.fillRect(-14, -20, 28, 40);
+  ctx.fillStyle = '#ffcf99';
+  ctx.fillRect(-9, -12, 18, 12);
+  ctx.fillStyle = '#222';
+  ctx.fillRect(-12, -16, 8, 8);
+  ctx.fillRect(4, -16, 8, 8);
+  ctx.fillRect(-12, 10, 8, 8);
+  ctx.fillRect(4, 10, 8, 8);
+  ctx.restore();
+}
+
+function drawMissile(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y);
+  ctx.fillStyle = '#c1121f';
+  ctx.beginPath();
+  ctx.moveTo(0, -22);
+  ctx.lineTo(10, 16);
+  ctx.lineTo(-10, 16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#fcbf49';
+  ctx.fillRect(-4, 16, 8, 10);
+  ctx.restore();
+}
+
+function drawItem(it) {
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  if (it.type === 'medicine') {
+    ctx.rotate(0.7);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(-16, -7, 32, 14);
+    ctx.fillStyle = '#43aa8b';
+    ctx.fillRect(-16, -7, 16, 14);
+  } else {
+    ctx.fillStyle = '#4cc9f0';
+    ctx.fillRect(-10, -14, 20, 24);
+    ctx.fillStyle = '#caf0f8';
+    ctx.fillRect(-6, -18, 12, 6);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(-3, -24, 6, 8);
+  }
+  ctx.restore();
+}
+
+function drawBullets() {
+  bullets.forEach(b => {
+    ctx.fillStyle = '#9bf6ff';
+    ctx.fillRect(b.x - b.w/2, b.y - b.h/2, b.w, b.h);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(b.x - 2, b.y - b.h/2 - 4, 4, 6);
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.globalAlpha = Math.max(0, p.life / 45);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+}
+
+function drawUI() {
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(12, 12, W - 24, 74);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('HP', 24, 36);
+
+  for (let i = 0; i < player.maxHp; i++) {
+    ctx.fillStyle = i < player.hp ? '#ff4d6d' : '#555';
+    ctx.beginPath();
+    const x = 68 + i * 26;
+    const y = 30;
+    ctx.moveTo(x, y);
+    ctx.arc(x - 6, y, 6, Math.PI, 0);
+    ctx.arc(x + 6, y, 6, Math.PI, 0);
+    ctx.lineTo(x, y + 16);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '16px sans-serif';
+  ctx.fillText(`ビーム ${player.beamLevel === 1 ? '1列' : '2列'}`, 24, 62);
+
+  ctx.textAlign = 'right';
+  ctx.fillText(`病院まで ${Math.max(0, Math.ceil((goalDistance - distance)/30))}`, W - 24, 36);
+
+  ctx.fillStyle = '#444';
+  ctx.fillRect(W - 160, 50, 124, 14);
+  ctx.fillStyle = '#80ed99';
+  ctx.fillRect(W - 160, 50, 124 * Math.min(distance / goalDistance, 1), 14);
+  ctx.strokeStyle = '#ddd';
+  ctx.strokeRect(W - 160, 50, 124, 14);
+}
+
+function drawOpening() {
+  drawBackground();
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(30, 130, W-60, 390);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 38px sans-serif';
+  ctx.fillText('HOSPITAL DRIVE', W/2, 210);
+  ctx.font = '20px sans-serif';
+  ctx.fillStyle = '#bde0fe';
+  ctx.fillText('病院へ向かう縦スクロールアクション', W/2, 252);
+
+  ctx.font = '18px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('車を動かして障害物とミサイルを避けよう', W/2, 320);
+  ctx.fillText('薬でビーム2列化、栄養ドリンクでHP回復', W/2, 355);
+  ctx.fillText('病院に到着すればクリア', W/2, 390);
+
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillStyle = '#ffe066';
+  ctx.fillText('ENTER または タップでスタート', W/2, 470);
+
+  drawPlayer();
+}
+
+function drawTrivia() {
+  drawBackground();
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(35, 180, W-70, 260);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.fillText('豆知識', W/2, 235);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '22px sans-serif';
+  ctx.fillText('救急車が近づいたら', W/2, 295);
+  ctx.fillText('進路をゆずるのが大切です。', W/2, 330);
+  ctx.fillText('安全運転で病院を目指そう。', W/2, 365);
+
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillStyle = '#bde0fe';
+  ctx.fillText('ENTER または タップで本編へ', W/2, 410);
+}
+
+function drawPlaying() {
+  drawBackground();
+  drawHospitalGoal(distance / goalDistance);
+  drawBullets();
+  enemies.forEach(drawEnemy);
+  missiles.forEach(drawMissile);
+  items.forEach(drawItem);
+  drawPlayer();
+  drawParticles();
+  drawUI();
+}
+
+function drawClear() {
+  drawPlaying();
+  clearFlash += 0.08;
+
+  for (let i = 0; i < 12; i++) {
+    const x = 40 + i * 30 + Math.sin(clearFlash + i) * 10;
+    const y = 120 + Math.cos(clearFlash * 1.2 + i) * 35;
+    ctx.fillStyle = `hsl(${(i*32 + frame*3)%360} 90% 70%)`;
+    ctx.beginPath();
+    ctx.arc(x, y, 8, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(30, 200, W-60, 220);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText('CONGRATULATIONS!', W/2, 270);
+  ctx.font = '26px sans-serif';
+  ctx.fillStyle = '#caffbf';
+  ctx.fillText('病院に到着しました！', W/2, 320);
+  ctx.font = '20px sans-serif';
+  ctx.fillStyle = '#ffe066';
+  ctx.fillText('ミッション クリア', W/2, 360);
+
+  if (stateTimer > 160) {
+    gameState = 'ending';
+    stateTimer = 0;
+  }
+}
+
+function drawGameOver() {
+  drawPlaying();
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(20, 220, W-40, 200);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ff8fa3';
+  ctx.font = 'bold 38px sans-serif';
+  ctx.fillText('GAME OVER', W/2, 295);
+  ctx.font = '20px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('HPが0になりました', W/2, 340);
+  ctx.fillText('ENTER または タップでタイトルへ', W/2, 380);
+}
+
+function drawEnding() {
+  drawBackground();
+  endingTimer++;
+  for (let i = 0; i < 20; i++) {
+    const y = (i * 40 + endingTimer * 2) % (H + 60) - 30;
+    const x = 60 + (i * 37) % (W - 120);
+    ctx.fillStyle = 'rgba(255,182,193,0.85)';
+    ctx.beginPath();
+    ctx.arc(x-6, y, 6, Math.PI, 0);
+    ctx.arc(x+6, y, 6, Math.PI, 0);
+    ctx.lineTo(x, y+16);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(30, 200, W-60, 230);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 32px sans-serif';
+  ctx.fillText('ENDING', W/2, 270);
+  ctx.font = '24px sans-serif';
+  ctx.fillStyle = '#caffbf';
+  ctx.fillText('今日も安全運転で到着。', W/2, 320);
+  ctx.fillText('患者さんのもとへ、そして病院へ。', W/2, 355);
+  ctx.font = '19px sans-serif';
+  ctx.fillStyle = '#ffe066';
+  ctx.fillText('ENTER または タップで最初から', W/2, 405);
+}
+
+function update() {
+  if (gameState === 'playing') updatePlaying();
+  else stateTimer++;
+}
+
+function draw() {
+  if (gameState === 'opening') drawOpening();
+  else if (gameState === 'trivia') drawTrivia();
+  else if (gameState === 'playing') drawPlaying();
+  else if (gameState === 'clear') drawClear();
+  else if (gameState === 'gameover') drawGameOver();
+  else if (gameState === 'ending') drawEnding();
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
